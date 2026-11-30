@@ -210,7 +210,13 @@ export class ContentsService {
       );
     }
     if (query.category) {
-      qb.andWhere('content.categoryId = :category', { category: query.category });
+      if (query.category === 'none') {
+        qb.andWhere('content.categoryId IS NULL');
+      } else {
+        qb.andWhere('content.categoryId = :category', {
+          category: query.category,
+        });
+      }
     }
     if (query.area) {
       if (query.area === 'none') {
