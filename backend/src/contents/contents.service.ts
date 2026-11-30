@@ -7,7 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { readFile, unlink } from 'node:fs/promises';
-import { Repository } from 'typeorm';
+import { Repository, SelectQueryBuilder } from 'typeorm';
 import { Content } from './content.entity.js';
 import { CreateContentInput, UpdateContentDto } from './dto/content.dto.js';
 import {
@@ -33,6 +33,7 @@ import { AuditService } from '../audit/audit.service.js';
 export interface ListContentsQuery {
   q?: string;
   category?: string;
+  area?: string;
   type?: string;
   from?: string;
   to?: string;
@@ -194,14 +195,7 @@ export class ContentsService {
       .leftJoinAndSelect('content.area', 'area')
       .leftJoinAndSelect('content.uploadedBy', 'uploadedBy');
 
-    if (user.role === Role.Lector || user.role === Role.Comunicador) {
-      qb.andWhere('content.isPublished = :published', { published: true });
-    } else if (user.role === Role.GestorDocumental) {
-      qb.andWhere(
-        '(content.isPublished = :published OR content.uploadedById = :me)',
-        { published: true, me: user.userId },
-      );
-    }
+    this.applyVisibility(qb, user);
 
     if (query.scope === 'mine') {
       qb.andWhere('content.uploadedById = :uploadedById', {
@@ -217,6 +211,13 @@ export class ContentsService {
     }
     if (query.category) {
       qb.andWhere('content.categoryId = :category', { category: query.category });
+    }
+    if (query.area) {
+      if (query.area === 'none') {
+        qb.andWhere('content.areaId IS NULL');
+      } else {
+        qb.andWhere('content.areaId = :area', { area: query.area });
+      }
     }
     if (query.type) {
       qb.andWhere('content.type = :type', { type: query.type });
@@ -442,6 +443,82 @@ export class ContentsService {
         details: `Documento/video "${content.title}" eliminado`,
       })
       .catch(() => undefined);
+  }
+
+  private applyVisibility(
+    qb: SelectQueryBuilder<Content>,
+    user: AuthUser,
+  ): void {
+    if (user.role === Role.Lector || user.role === Role.Comunicador) {
+      qb.andWhere('content.isPublished = :published', { published: true });
+    } else if (user.role === Role.GestorDocumental) {
+      qb.andWhere(
+        '(content.isPublished = :published OR content.uploadedById = :me)',
+        { published: true, me: user.userId },
+      );
+    }
+  }
+
+  /**
+   * Cuenta documentos agrupados por área o categoría, respetando las mismas
+   * reglas de visibilidad que el listado. No trae documentos: solo totales.
+   */
+  async getGroupedCounts(
+    query: ListContentsQuery & { groupBy: 'area' | 'category' },
+    user: AuthUser,
+  ): Promise<Array<{ id: string | null; name: string | null; total: number }>> {
+    const isArea = query.groupBy === 'area';
+    const column = isArea ? 'content.areaId' : 'content.categoryId';
+    const alias = isArea ? 'area' : 'category';
+
+    const qb = this.contentsRepository
+      .createQueryBuilder('content')
+      .leftJoin(isArea ? 'content.area' : 'content.category', alias)
+      .select(column, 'id')
+      .addSelect(`${alias}.name`, 'name')
+      .addSelect('COUNT(*)', 'total')
+      .groupBy(column)
+      .addGroupBy(`${alias}.name`);
+
+    this.applyVisibility(qb, user);
+
+    if (query.q) {
+      qb.andWhere(
+        '(content.title ILIKE :q OR content.description ILIKE :q)',
+        { q: `%${query.q}%` },
+      );
+    }
+    if (query.category) {
+      if (query.category === 'none') {
+        qb.andWhere('content.categoryId IS NULL');
+      } else {
+        qb.andWhere('content.categoryId = :category', {
+          category: query.category,
+        });
+      }
+    }
+    if (query.area) {
+      if (query.area === 'none') {
+        qb.andWhere('content.areaId IS NULL');
+      } else {
+        qb.andWhere('content.areaId = :area', { area: query.area });
+      }
+    }
+    if (query.type) {
+      qb.andWhere('content.type = :type', { type: query.type });
+    }
+
+    const rows = await qb.getRawMany<{
+      id: string | null;
+      name: string | null;
+      total: string;
+    }>();
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      total: Number(row.total),
+    }));
   }
 
   getFilePath(content: Content): string | null {

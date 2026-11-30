@@ -43,6 +43,7 @@ export class ContentsController {
     query: {
       q?: string;
       category?: string;
+      area?: string;
       type?: string;
       from?: string;
       to?: string;
@@ -59,6 +60,7 @@ export class ContentsController {
       {
         q: query.q,
         category: query.category,
+        area: query.area,
         type: query.type,
         from: query.from,
         to: query.to,
@@ -144,6 +146,38 @@ export class ContentsController {
   @UseInterceptors(FileInterceptor('file'))
   async extractMetadata(@UploadedFile() file: Express.Multer.File | undefined) {
     return this.contentsService.extractHeaderMetadata(file);
+  }
+
+  @Get('stats')
+  async stats(
+    @Query()
+    query: {
+      groupBy?: string;
+      q?: string;
+      category?: string;
+      area?: string;
+      type?: string;
+    },
+    @Req() req: { user: AuthUser },
+  ) {
+    const groupBy = query.groupBy ?? 'area';
+    if (groupBy !== 'area' && groupBy !== 'category') {
+      throw new BadRequestException('groupBy inválido');
+    }
+    if (query.type && !Object.values(ContentType).includes(query.type as ContentType)) {
+      throw new BadRequestException('Tipo de contenido inválido');
+    }
+    const groups = await this.contentsService.getGroupedCounts(
+      {
+        groupBy,
+        q: query.q,
+        category: query.category,
+        area: query.area,
+        type: query.type,
+      },
+      req.user,
+    );
+    return { groupBy, groups };
   }
 
   @Get(':id')

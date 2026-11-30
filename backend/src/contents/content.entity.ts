@@ -114,6 +114,7 @@ export class Content {
   @JoinColumn({ name: 'uploadedById' })
   uploadedBy: User;
 
+  @Index()
   @CreateDateColumn()
   createdAt: Date;
 

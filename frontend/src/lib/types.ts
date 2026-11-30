@@ -70,6 +70,11 @@ export type DocumentTableColumn =
   | 'category'
   | 'date'
 
+export type ContentStatsDto = {
+  groupBy: 'area' | 'category'
+  groups: Array<{ id: string | null; name: string | null; total: number }>
+}
+
 export type DocumentTableConfigDto = {
   columns: DocumentTableColumn[]
 }

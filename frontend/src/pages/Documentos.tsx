@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import {
+  ChevronRight,
   Download,
   Eye,
   FileText,
@@ -19,6 +25,7 @@ import type {
   CategoryDto,
   ContentDto,
   ContentHeaderExtraction,
+  ContentStatsDto,
   DocumentTableColumn,
   DocumentTableConfigDto,
   ListResponse,
@@ -48,6 +55,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 
 function formatDate(value: string): string {
   const [y, m, d] = value.split('-')
@@ -80,6 +88,18 @@ function fileTypeLabel(mime: string | null): string {
   return 'Otro'
 }
 
+type DocumentsView = 'todos' | 'area' | 'categoria'
+
+type DocumentGroupPage = {
+  groupBy: Exclude<DocumentsView, 'todos'>
+  groupId: string | null
+  search: string
+  columns: LegacyColumnDef<ContentDto>[]
+  showTitle: boolean
+}
+
+const PAGE_SIZE = 50
+
 export function Documentos() {
   const { user } = useAuth()
   const canPublish =
@@ -89,16 +109,46 @@ export function Documentos() {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [bulkOpen, setBulkOpen] = useState(false)
+  const [view, setView] = useState<DocumentsView>('todos')
+  const [search, setSearch] = useState('')
+  const [listSearch, setListSearch] = useState('')
+  const [groupSearch, setGroupSearch] = useState('')
+  const [groupsQuerySearch, setGroupsQuerySearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   const [editing, setEditing] = useState<ContentDto | null>(null)
   const [previewing, setPreviewing] = useState<ContentDto | null>(null)
+  const searchTimer = useRef<number | null>(null)
+  const groupTimer = useRef<number | null>(null)
 
   const documentsQuery = useQuery({
-    queryKey: ['contents', 'documents'],
+    queryKey: ['contents', 'documents', page, listSearch],
     queryFn: async () => {
       const res = await api.get<ListResponse<ContentDto>>('/contents', {
-        params: { type: 'document', limit: 100 },
+        params: {
+          type: 'document',
+          limit: PAGE_SIZE,
+          page,
+          q: listSearch || undefined,
+        },
       })
-      return res.data.items
+      return res.data
+    },
+    placeholderData: (previous) => previous,
+  })
+
+  const statsQuery = useQuery({
+    queryKey: ['contents', 'stats', view, groupsQuerySearch],
+    enabled: view !== 'todos',
+    queryFn: async () => {
+      const res = await api.get<ContentStatsDto>('/contents/stats', {
+        params: {
+          groupBy: view === 'area' ? 'area' : 'category',
+          type: 'document',
+          q: groupsQuerySearch || undefined,
+        },
+      })
+      return res.data
     },
   })
 
@@ -118,7 +168,7 @@ export function Documentos() {
       await api.delete(`/contents/${id}`)
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['contents', 'documents'] })
+      queryClient.invalidateQueries({ queryKey: ['contents'] })
     },
   })
 
@@ -268,6 +318,34 @@ export function Documentos() {
       configuredColumns.includes(column.id as DocumentTableColumn),
   )
   const showTitle = configuredColumns.includes('title')
+  const documents = documentsQuery.data?.items ?? []
+  const totalDocuments = documentsQuery.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(totalDocuments / PAGE_SIZE))
+  const groups = statsQuery.data?.groups ?? []
+
+  function handleSearch(value: string) {
+    setSearch(value)
+    if (searchTimer.current) window.clearTimeout(searchTimer.current)
+    searchTimer.current = window.setTimeout(() => {
+      setListSearch(value)
+      setPage(1)
+    }, 300)
+  }
+
+  function handleGroupSearch(value: string) {
+    setGroupSearch(value)
+    if (groupTimer.current) window.clearTimeout(groupTimer.current)
+    groupTimer.current = window.setTimeout(() => {
+      setGroupsQuerySearch(value)
+      setExpandedGroups([])
+    }, 300)
+  }
+
+  function toggleGroup(key: string) {
+    setExpandedGroups((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    )
+  }
 
   return (
     <div className="flex h-[calc(100dvh-3rem)] min-h-0 flex-col">
@@ -292,21 +370,143 @@ export function Documentos() {
         )}
       </div>
 
-      <DataTable
-        columns={visibleColumns}
-        data={documentsQuery.data ?? []}
-        searchPlaceholder="Buscar documento..."
-        emptyMessage="No hay documentos"
-        initialSorting={showTitle ? [{ id: 'title', desc: false }] : []}
-        fillHeight
-      />
+      <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex rounded-md border bg-muted/40 p-1">
+          {(
+            [
+              ['todos', 'Todos'],
+              ['area', 'Por área'],
+              ['categoria', 'Por categoría'],
+            ] as Array<[DocumentsView, string]>
+          ).map(([value, label]) => (
+            <Button
+              key={value}
+              type="button"
+              size="sm"
+              variant={view === value ? 'default' : 'ghost'}
+              onClick={() => setView(value)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <Input
+          placeholder={
+            view === 'todos'
+              ? 'Buscar documento...'
+              : 'Buscar en los grupos...'
+          }
+          value={view === 'todos' ? search : groupSearch}
+          onChange={(event) =>
+            view === 'todos'
+              ? handleSearch(event.target.value)
+              : handleGroupSearch(event.target.value)
+          }
+          className="max-w-sm"
+        />
+      </div>
+
+      {view === 'todos' ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          <DataTable
+            columns={visibleColumns}
+            data={documents}
+            emptyMessage={
+              documentsQuery.isLoading ? 'Cargando documentos...' : 'No hay documentos'
+            }
+            initialSorting={showTitle ? [{ id: 'title', desc: false }] : []}
+            fillHeight
+          />
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+            <span>
+              {totalDocuments === 0
+                ? 'Sin resultados'
+                : `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, totalDocuments)} de ${totalDocuments}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={page <= 1 || documentsQuery.isFetching}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+              >
+                Anterior
+              </Button>
+              <span>
+                Página {page} de {totalPages}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages || documentsQuery.isFetching}
+                onClick={() =>
+                  setPage((current) => Math.min(totalPages, current + 1))
+                }
+              >
+                Siguiente
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+          {statsQuery.isLoading ? (
+            <div className="rounded-md border border-dashed py-12 text-center text-sm text-muted-foreground">
+              Cargando grupos...
+            </div>
+          ) : groups.length === 0 ? (
+            <div className="rounded-md border border-dashed py-12 text-center text-sm text-muted-foreground">
+              No hay documentos para mostrar.
+            </div>
+          ) : (
+            groups.map((group) => {
+              const key = `${view}:${group.id ?? 'none'}`
+              const expanded = expandedGroups.includes(key)
+              return (
+                <section
+                  key={key}
+                  className="rounded-lg border bg-card p-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(key)}
+                    className="flex w-full items-center gap-2 text-left"
+                  >
+                    <ChevronRight
+                      className={`size-4 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`}
+                    />
+                    <span className="text-sm font-semibold">
+                      {group.name ??
+                        (view === 'area' ? 'Sin área' : 'Sin categoría')}
+                    </span>
+                    <Badge variant="secondary">{group.total}</Badge>
+                  </button>
+                  {expanded && (
+                    <div className="mt-3">
+                      <DocumentGroup
+                        groupBy={view}
+                        groupId={group.id}
+                        search={groupsQuerySearch}
+                        columns={visibleColumns}
+                        showTitle={showTitle}
+                      />
+                    </div>
+                  )}
+                </section>
+              )
+            })
+          )}
+        </div>
+      )}
 
       {canPublish && (
         <BulkUploadDialog
           open={bulkOpen}
           onOpenChange={setBulkOpen}
           onUploaded={() =>
-            queryClient.invalidateQueries({ queryKey: ['contents', 'documents'] })
+            queryClient.invalidateQueries({ queryKey: ['contents'] })
           }
         />
       )}
@@ -316,7 +516,7 @@ export function Documentos() {
           open={open}
           onOpenChange={setOpen}
           onUploaded={() => {
-            queryClient.invalidateQueries({ queryKey: ['contents', 'documents'] })
+            queryClient.invalidateQueries({ queryKey: ['contents'] })
           }}
         />
       )}
@@ -325,7 +525,7 @@ export function Documentos() {
         content={editing}
         onClose={() => setEditing(null)}
         onSaved={() =>
-          queryClient.invalidateQueries({ queryKey: ['contents', 'documents'] })
+          queryClient.invalidateQueries({ queryKey: ['contents'] })
         }
       />
 
@@ -334,6 +534,73 @@ export function Documentos() {
         onClose={() => setPreviewing(null)}
         onDownload={download}
       />
+    </div>
+  )
+}
+
+function DocumentGroup({
+  groupBy,
+  groupId,
+  search,
+  columns,
+  showTitle,
+}: DocumentGroupPage) {
+  const query = useInfiniteQuery({
+    queryKey: ['contents', 'group-docs', groupBy, groupId, search],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const res = await api.get<ListResponse<ContentDto>>('/contents', {
+        params: {
+          type: 'document',
+          limit: PAGE_SIZE,
+          page: pageParam,
+          q: search || undefined,
+          ...(groupBy === 'area'
+            ? { area: groupId ?? 'none' }
+            : { category: groupId ?? 'none' }),
+        },
+      })
+      return res.data
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.page * lastPage.limit < lastPage.total
+        ? lastPage.page + 1
+        : undefined,
+  })
+
+  const items = query.data?.pages.flatMap((group) => group.items) ?? []
+  const total = query.data?.pages[0]?.total ?? 0
+
+  if (query.isLoading) {
+    return (
+      <p className="text-sm text-muted-foreground">Cargando documentos...</p>
+    )
+  }
+
+  return (
+    <div className="space-y-2">
+      <DataTable
+        columns={columns}
+        data={items}
+        emptyMessage="Sin documentos"
+        initialSorting={showTitle ? [{ id: 'title', desc: false }] : []}
+      />
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>
+          {items.length} de {total}
+        </span>
+        {query.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void query.fetchNextPage()}
+            disabled={query.isFetchingNextPage}
+          >
+            {query.isFetchingNextPage ? 'Cargando...' : 'Cargar más'}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }
